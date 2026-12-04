@@ -1,0 +1,16 @@
+.env
+*.pem
+__pycache__/
+*.pyc
+.venv/
+data_stack/.venv/
+.tmp_dagster_home_*/
+target/
+dbt_packages/
+logs/
+*.duckdb
+*.csv
+*.parquet
+data/
+.DS_Store
+.vscode/
