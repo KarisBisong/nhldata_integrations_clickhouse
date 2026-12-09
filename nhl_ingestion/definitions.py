@@ -3,6 +3,7 @@ from dagster_dbt import DbtCliResource
 
 from nhl_ingestion.assets.dbt_models import nhl_dbt_models, nhl_dbt_project
 from nhl_ingestion.assets.standings import nhl_standings_raw
+from nhl_ingestion.notifications import email_on_run_failure, email_on_run_success
 
 # One job that runs everything in dependency order:
 # API -> R2, then dbt build (staging -> marts).
@@ -22,5 +23,6 @@ defs = dg.Definitions(
     assets=[nhl_standings_raw, nhl_dbt_models],
     jobs=[nhl_daily_job],
     schedules=[nhl_daily_schedule],
+    sensors=[email_on_run_success, email_on_run_failure],
     resources={"dbt": DbtCliResource(project_dir=nhl_dbt_project)},
 )
