@@ -40,6 +40,20 @@ flowchart LR
 
 dbt doesn't move data itself: it compiles SQL and sends it to ClickHouse, which does all the reading, computing and storing.
 
+### Orchestration and alerting
+
+- **One job, one graph.** `dagster-dbt` loads the dbt project as Dagster assets, so `nhl_daily_job` runs the API pull and then `dbt build` in dependency order. The dbt tests show up as Dagster asset checks.
+- **Daily schedule** at 11:00 UTC, after the previous night's games.
+- **Email alerts** after every run, sent by Dagster run-status sensors over SMTP:
+
+| Subject | Sent when |
+|---|---|
+| `stg-nhl-ingestion-clickhouse-success` | The run succeeded and every check passed |
+| `stg-nhl-ingestion-clickhouse-warning` | The run succeeded but one or more checks warned |
+| `stg-nhl-ingestion-clickhouse-failure` | The run failed (the email includes the root-cause error) |
+
+Each email lists the run's duration, the assets it materialized, the check results and a link to the run in the Dagster UI.
+
 ## Data model
 
 | Layer | Object | Materialization | Grain | Reads R2? |
@@ -110,10 +124,12 @@ Each object also carries `Content-Type: application/json` and custom metadata: `
 ├── scripts/
 │   └── setup_clickhouse_raw.sh      # creates the R2 named collection and raw.* tables (idempotent)
 ├── nhl_ingestion/                   # Pipeline 1: Dagster, NHL API → R2
-│   ├── definitions.py               # Dagster entry point
+│   ├── definitions.py               # Dagster entry point: assets, job, schedule, sensors
 │   ├── r2.py                        # shared R2 upload helper
+│   ├── notifications.py             # email alerts (success / warning / failure)
 │   └── assets/
-│       └── standings.py             # nhl_standings_raw asset
+│       ├── standings.py             # nhl_standings_raw asset
+│       └── dbt_models.py            # dbt models loaded as Dagster assets
 └── nhl_dbt/                         # Pipeline 2: dbt, raw → staging → marts
     ├── dbt_project.yml
     ├── profiles.yml                 # reads credentials from environment variables
@@ -189,13 +205,17 @@ order by standings_date desc, points desc;
 | `R2_ENDPOINT_URL` | `https://<ACCOUNT_ID>.r2.cloudflarestorage.com` (without the bucket name) |
 | `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY` | R2 API token, scoped to the bucket |
 | `R2_BUCKET` | R2 bucket name |
+| `SMTP_HOST`, `SMTP_PORT` | Mail server for alerts (e.g. `smtp.mail.me.com`, `587` for iCloud) |
+| `SMTP_USER`, `SMTP_PASSWORD` | Mail account and app-specific password |
+| `ALERT_EMAIL_TO` | Where alert emails are sent |
 
 ## Roadmap
 
 - [x] Standings: API → R2 → ClickHouse → staging → mart, with tests
 - [ ] More endpoints: club stats (32 calls per run, team list derived from standings), schedule, box scores
-- [ ] Dagster schedule for daily runs
-- [ ] dbt in Dagster via `dagster-dbt`, so models appear downstream of the ingestion assets in one lineage graph
+- [x] Dagster schedule for daily runs
+- [x] dbt in Dagster via `dagster-dbt`, so models appear downstream of the ingestion assets in one lineage graph
+- [x] Email alerts for success, warning and failure
 - [ ] Persistent Dagster instance (`DAGSTER_HOME` with Postgres run storage)
 - [ ] Incremental mart models once history grows
 - [ ] `dim_teams` and player-level marts
