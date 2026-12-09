@@ -1,15 +1,31 @@
-Welcome to your new dbt project!
+# nhl_dbt
 
-### Using the starter project
+dbt project that turns raw NHL API JSON (in Cloudflare R2, exposed through ClickHouse `raw.*` tables) into typed, tested models. See the [main README](../README.md) for the full architecture.
 
-Try running the following commands:
-- dbt run
-- dbt test
+| Folder | ClickHouse database | Materialization | Purpose |
+|---|---|---|---|
+| `models/staging/` | `staging` | view | Parse JSON into typed, snake_case columns, one row per entity per pull |
+| `models/marts/` | `marts` | table (MergeTree) | Deduplicated, analytics-ready models |
+| `tests/` | n/a | n/a | Custom SQL tests (pass when they return zero rows) |
 
+`macros/generate_schema_name.sql` makes custom schemas map directly to ClickHouse databases (`marts`, not `staging_marts`).
 
-### Resources:
-- Learn more about dbt [in the docs](https://docs.getdbt.com/docs/introduction)
-- Check out [Discourse](https://discourse.getdbt.com/) for commonly asked questions and answers
-- Join the [chat](https://community.getdbt.com/) on Slack for live discussions and support
-- Find [dbt events](https://events.getdbt.com) near you
-- Check out [the blog](https://blog.getdbt.com/) for the latest news on dbt's development and best practices
+## Run
+
+From the repo root, load credentials, then build:
+
+```
+set -a
+```
+```
+source .env
+```
+```
+set +a
+```
+```
+cd nhl_dbt
+```
+```
+dbt build --profiles-dir .
+```
