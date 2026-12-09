@@ -1,0 +1,30 @@
+version: 2
+
+models:
+  - name: stg_standings
+    description: One row per team per standings pull, parsed from raw.standings_r2.
+    columns:
+      - name: source_file
+        description: R2 filename the row came from.
+        data_tests:
+          - not_null
+      - name: pulled_at
+        description: UTC time of the API call, parsed from the filename.
+        data_tests:
+          - not_null
+      - name: standings_date
+        description: Date the standings describe (NHL's date, not the pull date).
+        data_tests:
+          - not_null
+      - name: team_abbrev
+        description: Three-letter team code, e.g. TOR.
+        data_tests:
+          - not_null
+      - name: conference_name
+        data_tests:
+          - accepted_values:
+              arguments:
+                values: ['Eastern', 'Western']
+      - name: points
+        data_tests:
+          - not_null
