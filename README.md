@@ -1,93 +1,202 @@
-# NHL Data Integrations Warehouse
+# NHL Data Platform
 
-Pulls data from the public NHL API (`api-web.nhle.com`), lands it as raw JSON in Cloudflare R2, and transforms it in ClickHouse with dbt. Orchestrated with open-source Dagster.
+An end-to-end **ELT pipeline** that extracts data from the public NHL API, lands it unchanged in an object-storage **data lake** (Cloudflare R2), and models it into tested, analytics-ready tables in a **ClickHouse** warehouse with **dbt**. **Dagster** handles orchestration.
 
-## Architecture
+Everything runs locally on open-source tools (Dagster OSS, ClickHouse, dbt Core) plus R2's free tier.
 
+```mermaid
+flowchart LR
+    API["NHL API<br/>api-web.nhle.com"] -->|"Dagster asset<br/>(Python)"| R2[("Cloudflare R2<br/>raw JSON lake")]
+    R2 -->|"S3 table engine<br/>(reads in place)"| RAW["ClickHouse<br/>raw.*"]
+    RAW -->|"dbt view"| STG["staging.*<br/>typed, one row per entity"]
+    STG -->|"dbt table"| MART["marts.*<br/>deduplicated, analytics-ready"]
 ```
-NHL API ──► Dagster (nhl_ingestion) ──► Cloudflare R2 ──► ClickHouse (S3 table engine) ──► dbt (nhl_dbt)
-            extract & land raw JSON     data lake         reads R2 directly               staging → marts
-```
 
-| Layer | Tool | Location |
+## What this project demonstrates
+
+- **Lakehouse-style ELT:** raw data is stored once in object storage and queried in place by the warehouse. No separate load step and no duplicated raw copy.
+- **Immutable, replayable raw layer:** every API response is kept exactly as returned, so any model can be rebuilt from history without calling the API again.
+- **Layered dbt modeling:** `raw → staging → marts`, with materializations chosen per layer (S3 engine → view → MergeTree table).
+- **Data quality as code:** 14 data tests (generic and custom) check nulls, accepted values, grain uniqueness and completeness (32 teams per day) on every build.
+- **Secure credential handling:** no secrets in code, table definitions or git. They live in `.env` and a ClickHouse named collection.
+- **Reproducible environment:** Docker Compose for infrastructure and an idempotent setup script for the warehouse's raw layer.
+
+## Tech stack
+
+| Layer | Tool | Why |
 |---|---|---|
-| Orchestration / extract | Dagster (open source) | `nhl_ingestion/` |
-| Raw storage (data lake) | Cloudflare R2 (S3-compatible) | bucket `khb-integrations-staging` |
-| Warehouse | ClickHouse (open source, Docker) | `compose.yaml` |
-| Transform | dbt-clickhouse | `nhl_dbt/` (planned) |
-| Dagster run storage | Postgres (Docker) | `compose.yaml` (planned) |
+| Orchestration and extraction | **Dagster** (open source) | Asset-based orchestration, lineage graph, run metadata in the UI |
+| Data lake | **Cloudflare R2** (S3-compatible) | Cheap, durable raw storage, no egress fees, standard S3 API via `boto3` |
+| Warehouse | **ClickHouse** (Docker) | Fast columnar engine that can query S3/R2 files directly |
+| Transformation | **dbt Core** + `dbt-clickhouse` | SQL-based models, dependency graph, tests and docs in version control |
+| Language | Python 3.12, SQL | |
+
+## How data flows
+
+1. **Extract and land (Dagster).** The `nhl_standings_raw` asset calls `/v1/standings/now`, then writes the response to R2 unchanged, with metadata recording the source URL and pull time. Each run is visible in the Dagster UI with its R2 key and row counts.
+2. **Expose (ClickHouse).** `raw.standings_r2` is an **S3-engine table**. It stores nothing; each query reads the matching JSON files from R2 directly. New files are visible immediately.
+3. **Stage (dbt, view).** `stg_standings` splits each file's 32-team array into one row per team, extracts typed columns from the JSON and renames them to snake_case. It also records lineage (`source_file`, `pulled_at`).
+4. **Model (dbt, table).** `fct_standings_daily` keeps only the latest pull per team per day and adds derived metrics (records, per-game rates, 82-game points pace). It's stored as a ClickHouse **MergeTree** table, so analytics queries never touch R2.
+
+dbt doesn't move data itself: it compiles SQL and sends it to ClickHouse, which does all the reading, computing and storing.
+
+## Data model
+
+| Layer | Object | Materialization | Grain | Reads R2? |
+|---|---|---|---|---|
+| Raw | `raw.standings_r2` | S3 engine | one row per JSON file | Yes, on every query |
+| Staging | `staging.stg_standings` | view | one row per team per pull | Yes, through raw |
+| Mart | `marts.fct_standings_daily` | table (MergeTree, ordered by `standings_date, team_abbrev`) | one row per team per standings date | **No**, only during `dbt run` |
+
+**Sample output from `marts.fct_standings_daily`:**
+
+| standings_date | team_abbrev | record | points | last_10_record | streak | points_pace_82 |
+|---|---|---|---|---|---|---|
+| 2026-12-04 | MIN | 20-5-6 | 46 | 6-2-2 | W2 | 122 |
+| 2026-12-04 | CAR | 21-4-3 | 45 | 8-1-1 | L1 | 132 |
+| 2026-12-04 | EDM | 20-7-4 | 44 | 5-4-1 | W3 | 116 |
+
+### Data tests
+
+| Model | Tests |
+|---|---|
+| `stg_standings` | `not_null` on keys and lineage columns; `accepted_values` on conference; **custom:** one row per team per pull |
+| `fct_standings_daily` | `not_null` on keys; `accepted_values` on conference and division; **custom:** one row per team per date (checks the deduplication); **custom:** exactly 32 teams per date (checks completeness) |
+
+## Key design decisions
+
+| Decision | Reasoning |
+|---|---|
+| **Store raw responses unchanged** | The raw layer is the source of truth. Parsing bugs are fixed in SQL and rebuilt from history; the API is never called again for past data. |
+| **Query R2 in place instead of loading it** | ClickHouse's S3 engine removes a load step and avoids a second raw copy. Only the curated marts are stored in the warehouse. |
+| **Parse JSON in dbt, not Python** | Keeps extraction simple and puts all business logic in version-controlled, tested SQL. |
+| **View for staging, table for marts** | Staging is always current and costs nothing to rebuild. Marts are stored for fast analytics and protect R2 from repeated reads. |
+| **Deduplicate in the mart** | Standings can be pulled many times a day. Staging keeps every pull for auditing; the mart keeps the latest per day (ClickHouse `LIMIT 1 BY`). |
+| **Partitioning in the object keys** | `dt=` and `season=` folders make R2 easy to browse, and ClickHouse can read them as columns and skip unneeded files. |
+| **Credentials in a ClickHouse named collection** | Table DDL never contains keys, and `SHOW CREATE TABLE` and query logs show `[HIDDEN]`. |
+| **One repo, separate pipelines** | Ingestion (`nhl_ingestion/`) and transformation (`nhl_dbt/`) run independently but change together when the raw format changes. |
 
 ## R2 layout
 
-Every API call is saved as one `.json` file, **byte-for-byte as the API returned it**. No flattening or renaming happens in Python; all parsing happens in dbt. The raw layer is an immutable, replayable record.
-
-### Key convention
+Every API call is saved as one `.json` file, exactly as the API returned it.
 
 ```
 <source>/<endpoint>/<partition key=value>/.../<file>.json
 ```
 
 1. **Lowercase snake_case** everywhere (`club_stats`, not `clubStats`).
-2. **Endpoint folder = Dagster asset name minus `_raw`** (`nhl_standings_raw` → `nhl/standings/`).
-3. **Partitions are Hive-style `key=value` folders** (`dt=2026-12-04`, `season=20262027`) so ClickHouse can expose them as columns (`use_hive_partitioning = 1`) and prune what it reads.
+2. **The endpoint folder is the Dagster asset name without `_raw`** (`nhl_standings_raw` → `nhl/standings/`).
+3. **Partitions use Hive-style `key=value` folders** (`dt=2026-12-04`, `season=20262027`).
 4. **Dates are `YYYY-MM-DD`; timestamps are UTC `YYYYMMDDTHHMMSSZ`** (sortable, no colons).
-5. **Snapshots get a timestamp in the filename** (contents change over time; every pull is kept). **Immutable entities are named by their ID** (re-pulling overwrites, so no duplicates).
+5. **Snapshots get a timestamp in the filename**, so every pull is kept. **Data that never changes is named by its ID**, so re-pulling overwrites it instead of creating duplicates.
 
-### Endpoints
-
-| Endpoint | R2 key | Partition source |
+| Endpoint | R2 key | Status |
 |---|---|---|
-| `/v1/standings/now` | `nhl/standings/dt=2026-12-04/standings_20261204T153000Z.json` | `date` field in the response |
-| `/v1/club-stats/{team}/{season}/{game_type}` | `nhl/club_stats/season=20262027/game_type=2/dt=2026-12-04/TOR_20261204T153000Z.json` | season/game type from the request, `dt` = pull date |
-| `/v1/schedule/{date}` *(planned)* | `nhl/schedule/dt=2026-12-04/schedule_20261204T153000Z.json` | requested date |
-| `/v1/gamecenter/{game_id}/boxscore` *(planned)* | `nhl/boxscores/season=20262027/2026020412.json` | game ID (final box scores are immutable) |
+| `/v1/standings/now` | `nhl/standings/dt=2026-12-04/standings_20261204T153000Z.json` | ✅ Live |
+| `/v1/club-stats/{team}/{season}/{game_type}` | `nhl/club_stats/season=20262027/game_type=2/dt=2026-12-04/TOR_20261204T153000Z.json` | Planned |
+| `/v1/schedule/{date}` | `nhl/schedule/dt=2026-12-04/schedule_20261204T153000Z.json` | Planned |
+| `/v1/gamecenter/{game_id}/boxscore` | `nhl/boxscores/season=20262027/2026020412.json` | Planned |
 
-Game types: `2` = regular season, `3` = playoffs.
+Each object also carries `Content-Type: application/json` and custom metadata: `source_url` (the API URL called) and `pulled_at` (UTC request time).
 
-### Object metadata
+## Project structure
 
-Each object is written with `Content-Type: application/json` and custom metadata:
-
-| Key | Value |
-|---|---|
-| `source_url` | the exact API URL called |
-| `pulled_at` | UTC ISO-8601 time of the request |
-
-## ClickHouse access to R2
-
-R2 credentials live in a ClickHouse **named collection** (`r2_nhl`), so table definitions never contain keys and `SHOW CREATE TABLE` stays clean. `clickhouse/users.d/named_collections.xml` (mounted in `compose.yaml`) gives the app user permission to manage named collections; secrets are hidden from `system.named_collections`.
-
-Raw tables use the S3 engine and read R2 live on every query:
-
-```sql
-CREATE TABLE raw.standings_r2 (json String)
-ENGINE = S3(r2_nhl, filename = 'nhl/standings/**/*.json', format = 'JSONAsString');
+```
+.
+├── compose.yaml                     # ClickHouse + Postgres containers
+├── .env.example                     # required environment variables (copy to .env)
+├── clickhouse/
+│   └── users.d/named_collections.xml  # lets the app user manage named collections
+├── scripts/
+│   └── setup_clickhouse_raw.sh      # creates the R2 named collection and raw.* tables (idempotent)
+├── nhl_ingestion/                   # Pipeline 1: Dagster, NHL API → R2
+│   ├── definitions.py               # Dagster entry point
+│   ├── r2.py                        # shared R2 upload helper
+│   └── assets/
+│       └── standings.py             # nhl_standings_raw asset
+└── nhl_dbt/                         # Pipeline 2: dbt, raw → staging → marts
+    ├── dbt_project.yml
+    ├── profiles.yml                 # reads credentials from environment variables
+    ├── macros/generate_schema_name.sql
+    ├── models/
+    │   ├── staging/                 # _sources.yml, stg_standings.sql, tests
+    │   └── marts/                   # fct_standings_daily.sql, tests
+    └── tests/                       # custom SQL data tests
 ```
 
-`_path` and `_file` virtual columns give each row's R2 key for lineage.
+## Running it locally
 
-## Running locally
+**Requirements:** Docker, Python 3.12, and a Cloudflare R2 bucket with an API token (Object Read & Write).
 
-Requirements: Docker, Python 3.12.
+**1. Configure.** Copy `.env.example` to `.env` and fill in your values.
 
+**2. Start the warehouse.**
 ```
 docker compose up -d
+```
+
+**3. Install Python dependencies.**
+```
+python3.12 -m venv data_stack/.venv
 ```
 ```
 source data_stack/.venv/bin/activate
 ```
 ```
+pip install dagster dagster-webserver requests boto3 python-dotenv dbt-clickhouse
+```
+
+**4. Extract:** run Dagster, open http://localhost:3000 and materialize `nhl_standings_raw`.
+```
 dagster dev -m nhl_ingestion.definitions
 ```
 
-Then open http://localhost:3000 and materialize the assets.
+**5. Create the raw layer in ClickHouse** (once; safe to re-run).
+```
+./scripts/setup_clickhouse_raw.sh
+```
 
-### Environment variables (`.env`, not committed)
+**6. Transform and test.**
+```
+set -a
+```
+```
+source .env
+```
+```
+set +a
+```
+```
+cd nhl_dbt
+```
+```
+dbt build --profiles-dir .
+```
+
+**7. Query.** In any ClickHouse client (DBeaver, `clickhouse-client`), on `localhost:8123`:
+```sql
+select standings_date, team_abbrev, record, points, last_10_record, streak
+from marts.fct_standings_daily
+order by standings_date desc, points desc;
+```
+
+### Environment variables
 
 | Variable | Purpose |
 |---|---|
-| `CH_USER`, `CH_PASSWORD` | ClickHouse login |
-| `PG_USER`, `PG_PASSWORD` | Postgres login |
-| `R2_ENDPOINT_URL` | `https://<ACCOUNT_ID>.r2.cloudflarestorage.com` (no bucket name) |
-| `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY` | R2 API token, Object Read & Write, scoped to the bucket |
-| `R2_BUCKET` | `khb-integrations-staging` |
+| `CH_USER`, `CH_PASSWORD` | ClickHouse login (used by Docker, dbt and the setup script) |
+| `PG_USER`, `PG_PASSWORD` | Postgres login (reserved for Dagster run storage) |
+| `R2_ENDPOINT_URL` | `https://<ACCOUNT_ID>.r2.cloudflarestorage.com` (without the bucket name) |
+| `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY` | R2 API token, scoped to the bucket |
+| `R2_BUCKET` | R2 bucket name |
+
+## Roadmap
+
+- [x] Standings: API → R2 → ClickHouse → staging → mart, with tests
+- [ ] More endpoints: club stats (32 calls per run, team list derived from standings), schedule, box scores
+- [ ] Dagster schedule for daily runs
+- [ ] dbt in Dagster via `dagster-dbt`, so models appear downstream of the ingestion assets in one lineage graph
+- [ ] Persistent Dagster instance (`DAGSTER_HOME` with Postgres run storage)
+- [ ] Incremental mart models once history grows
+- [ ] `dim_teams` and player-level marts
+- [ ] CI: `dbt build` on pull requests

@@ -1,12 +1,23 @@
 {{ config(materialized='view') }}
 
-with files as (
+with source as (
 
+    -- _file is LowCardinality(String); cast to a plain String so derived
+    -- columns (like pulled_at) can be stored in downstream tables.
     select
-        _file as source_file,
-        parseDateTime(extract(_file, '(\d{8}T\d{6}Z)'), '%Y%m%dT%H%i%sZ', 'UTC') as pulled_at,
+        cast(_file as String) as source_file,
         json
     from {{ source('raw', 'standings_r2') }}
+
+),
+
+files as (
+
+    select
+        source_file,
+        parseDateTime(extract(source_file, '(\d{8}T\d{6}Z)'), '%Y%m%dT%H%i%sZ', 'UTC') as pulled_at,
+        json
+    from source
 
 ),
 
