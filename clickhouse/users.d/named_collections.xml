@@ -1,0 +1,15 @@
+<clickhouse>
+  <!--
+    Lets the app user create and use named collections (stored credentials,
+    e.g. for Cloudflare R2). Merged with the user the Docker image creates
+    from CLICKHOUSE_USER, so the element name must match CH_USER in .env.
+    Docs: https://clickhouse.com/docs/operations/named-collections
+  -->
+  <users>
+    <de>
+      <named_collection_control>1</named_collection_control>
+      <show_named_collections>1</show_named_collections>
+      <show_named_collections_secrets>0</show_named_collections_secrets>
+    </de>
+  </users>
+</clickhouse>

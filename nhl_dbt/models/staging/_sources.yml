@@ -1,0 +1,12 @@
+version: 2
+
+sources:
+  - name: raw
+    schema: raw
+    description: Raw NHL API responses landed in Cloudflare R2 by the nhl_ingestion Dagster pipeline, exposed in ClickHouse through S3-engine tables.
+    tables:
+      - name: standings_r2
+        description: One row per /v1/standings/now JSON file in R2 (nhl/standings/dt=YYYY-MM-DD/standings_<ts>.json). The whole response is in the json column.
+        columns:
+          - name: json
+            description: Full API response as a string.
