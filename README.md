@@ -43,7 +43,8 @@ dbt doesn't move data itself: it compiles SQL and sends it to ClickHouse, which 
 ### Orchestration and alerting
 
 - **One job, one graph.** `dagster-dbt` loads the dbt project as Dagster assets, so `nhl_daily_job` runs the API pull and then `dbt build` in dependency order. The dbt tests show up as Dagster asset checks.
-- **Daily schedule** at 11:00 UTC, after the previous night's games.
+- **Daily schedule** at 6:00am Toronto time (`America/Toronto`, so it stays at 6am across daylight saving), after the previous night's games.
+- **Retries:** the API pull retries up to 3 times with exponential backoff (30s, 60s, 120s) before the run fails.
 - **Email alerts** after every run, sent by Dagster run-status sensors over SMTP:
 
 | Subject | Sent when |
@@ -118,6 +119,7 @@ Each object also carries `Content-Type: application/json` and custom metadata: `
 ```
 .
 ├── compose.yaml                     # ClickHouse + Postgres containers
+├── requirements.txt                 # pinned Python dependencies
 ├── .env.example                     # required environment variables (copy to .env)
 ├── clickhouse/
 │   └── users.d/named_collections.xml  # lets the app user manage named collections
@@ -159,7 +161,7 @@ python3.12 -m venv data_stack/.venv
 source data_stack/.venv/bin/activate
 ```
 ```
-pip install dagster dagster-webserver requests boto3 python-dotenv dbt-clickhouse
+pip install -r requirements.txt
 ```
 
 **4. Extract:** run Dagster, open http://localhost:3000 and materialize `nhl_standings_raw`.
@@ -217,6 +219,6 @@ order by standings_date desc, points desc;
 - [x] dbt in Dagster via `dagster-dbt`, so models appear downstream of the ingestion assets in one lineage graph
 - [x] Email alerts for success, warning and failure
 - [ ] Persistent Dagster instance (`DAGSTER_HOME` with Postgres run storage)
-- [ ] Incremental mart models once history grows
+- [x] Incremental mart model (`fct_standings_daily` only processes new R2 files)
 - [ ] `dim_teams` and player-level marts
 - [ ] CI: `dbt build` on pull requests

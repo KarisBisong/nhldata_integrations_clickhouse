@@ -12,11 +12,13 @@ nhl_daily_job = dg.define_asset_job(
     selection=dg.AssetSelection.all(),
 )
 
-# Every day at 11:00 UTC (6am Eastern), after the previous night's games.
+# Every day at 6:00am Toronto time, after the previous night's games.
+# Using the named time zone keeps it at 6am through daylight saving changes
+# (a fixed UTC hour would drift to 7am in summer).
 nhl_daily_schedule = dg.ScheduleDefinition(
     job=nhl_daily_job,
-    cron_schedule="0 11 * * *",
-    execution_timezone="UTC",
+    cron_schedule="0 6 * * *",
+    execution_timezone="America/Toronto",
 )
 
 defs = dg.Definitions(

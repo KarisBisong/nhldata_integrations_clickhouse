@@ -8,7 +8,16 @@ from nhl_ingestion.r2 import put_json
 URL = "https://api-web.nhle.com/v1/standings/now"
 
 
-@dg.asset(group_name="nhl_raw")
+# Retry transient failures (API timeouts, 5xx, R2 hiccups) before failing the run:
+# up to 3 retries, waiting 30s, 60s, then 120s.
+RETRY_POLICY = dg.RetryPolicy(
+    max_retries=3,
+    delay=30,
+    backoff=dg.Backoff.EXPONENTIAL,
+)
+
+
+@dg.asset(group_name="nhl_raw", retry_policy=RETRY_POLICY)
 def nhl_standings_raw(context: dg.AssetExecutionContext) -> dg.MaterializeResult:
     pulled_at = datetime.now(timezone.utc)
 
