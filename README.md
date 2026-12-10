@@ -110,6 +110,7 @@ Every API call is saved as one `.json` file, exactly as the API returned it.
 | `/v1/standings/now` | `nhl/standings/dt=2026-12-04/standings_20261204T153000Z.json` | ✅ Live |
 | `/v1/club-stats/{team}/{season}/{game_type}` | `nhl/club_stats/season=20262027/game_type=2/dt=2026-12-04/TOR_20261204T153000Z.json` | Planned |
 | `/v1/schedule/{date}` | `nhl/schedule/dt=2026-12-04/schedule_20261204T153000Z.json` | Planned |
+| `/v1/gamecenter/{game_id}/play-by-play` | `nhl/play_by_play/season=20262027/2026020412.json` | ✅ Live (read by [nhl_rag_pipeline](../nhl_rag_pipeline)) |
 | `/v1/gamecenter/{game_id}/boxscore` | `nhl/boxscores/season=20262027/2026020412.json` | Planned |
 
 Each object also carries `Content-Type: application/json` and custom metadata: `source_url` (the API URL called) and `pulled_at` (UTC request time).
@@ -131,6 +132,7 @@ Each object also carries `Content-Type: application/json` and custom metadata: `
 │   ├── notifications.py             # email alerts (success / warning / failure)
 │   └── assets/
 │       ├── standings.py             # nhl_standings_raw asset
+│       ├── play_by_play.py          # nhl_play_by_play_raw asset (finished games, yesterday by default)
 │       └── dbt_models.py            # dbt models loaded as Dagster assets
 └── nhl_dbt/                         # Pipeline 2: dbt, raw → staging → marts
     ├── dbt_project.yml
