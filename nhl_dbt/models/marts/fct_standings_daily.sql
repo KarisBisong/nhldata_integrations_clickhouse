@@ -1,10 +1,19 @@
 {{
     config(
-        materialized='table',
+        materialized='incremental',
         engine='MergeTree()',
-        order_by='(standings_date, team_abbrev)'
+        order_by='(standings_date, team_abbrev)',
+        unique_key='standings_date, team_abbrev'
     )
 }}
+
+-- Incremental: each run only processes R2 files newer than the latest one
+-- already in this table, instead of re-reading every file ever landed.
+-- Filenames end in a UTC timestamp (standings_YYYYMMDDTHHMMSSZ.json), so
+-- comparing them as strings orders them by pull time.
+-- unique_key replaces any existing row for the same team and date, so a
+-- later pull for a date already loaded overwrites the earlier one.
+-- Full rebuild: dbt build --full-refresh -s fct_standings_daily
 
 -- Standings can be pulled several times a day; keep only the most recent
 -- pull for each team on each standings date.
@@ -12,6 +21,9 @@ with latest_pull as (
 
     select *
     from {{ ref('stg_standings') }}
+    {% if is_incremental() %}
+    where source_file > (select max(source_file) from {{ this }})
+    {% endif %}
     order by pulled_at desc
     limit 1 by standings_date, team_abbrev
 

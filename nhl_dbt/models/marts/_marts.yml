@@ -5,7 +5,9 @@ models:
     description: >
       League standings, one row per team per standings date. When standings are
       pulled more than once a day, only the latest pull is kept. Stored as a
-      ClickHouse MergeTree table, so queries do not read R2.
+      ClickHouse MergeTree table, so queries do not read R2. Built
+      incrementally: each run only processes files newer than the latest
+      source_file already loaded.
     columns:
       - name: standings_date
         description: Date the standings describe.
