@@ -1,0 +1,16 @@
+# Pinned to the versions this project was built and tested with (Python 3.12).
+# Install: pip install -r requirements.txt
+
+# Orchestration
+dagster==1.13.31
+dagster-webserver==1.13.31
+dagster-dbt==0.29.31
+
+# Transformation (dbt-core is the 1.13 pre-release this was built on)
+dbt-core==1.13.0b1
+dbt-clickhouse==1.10.4
+
+# Extraction and storage
+requests==2.34.2
+boto3==1.44.19
+python-dotenv==1.2.4
