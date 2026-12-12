@@ -31,5 +31,10 @@ services:
       - postgres_data:/var/lib/postgresql/data
 
 volumes:
+  # Fixed names so the data is found whatever the folder (and so the Compose
+  # project) is called. These volumes were created when this repo was named
+  # nhldata_integrations_datawarehouse.
   clickhouse_data:
+    name: nhldata_integrations_datawarehouse_clickhouse_data
   postgres_data:
+    name: nhldata_integrations_datawarehouse_postgres_data
